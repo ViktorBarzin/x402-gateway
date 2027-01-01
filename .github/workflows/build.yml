@@ -33,32 +33,23 @@ jobs:
   build:
     needs: lint-and-test
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    # One release at a time: two builds would compute the same version, and
+    # the second tag push would fail.
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
     outputs:
-      image_tag: ${{ steps.meta.outputs.sha }}
+      image_tag: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v6
+      # The next vX.Y.Z from conventional commits, at least a patch, tagged
+      # on Forgejo (ViktorBarzin/actions, release). The image gets X.Y.Z and
+      # the deploy sets it.
+      - id: release
+        uses: ViktorBarzin/actions/release@v1.1.0
         with:
-          fetch-depth: 0      # full history + tags so svu sees the last vX.Y.Z
-          fetch-tags: true
-      # Auto-semver (svu): tag-only, pushed to CANONICAL Forgejo (GitHub tags
-      # would be wiped by the next mirror sync). Best-effort: never blocks the build.
-      - name: Compute + tag semver (svu)
-        env:
-          FORGEJO_GIT_TOKEN: ${{ secrets.FORGEJO_GIT_TOKEN }}
-        run: |
-          set +e
-          git config user.email "ci@viktorbarzin.me"
-          git config user.name "x402-gateway-ci"
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          curl -sSL https://github.com/caarlos0/svu/releases/download/v3.4.1/svu_3.4.1_linux_amd64.tar.gz | tar -xz svu
-          CUR=$(./svu current 2>/dev/null)
-          NEXT=$(./svu next 2>/dev/null)
-          echo "svu current=[$CUR] next=[$NEXT]"
-          if [ -n "$NEXT" ] && [ "$NEXT" != "$CUR" ]; then
-            git tag "$NEXT" 2>/dev/null
-            git push "https://viktor:${FORGEJO_GIT_TOKEN}@forgejo.viktorbarzin.me/viktor/x402-gateway.git" "$NEXT" && echo "pushed tag $NEXT to forgejo" || echo "tag push failed (non-blocking)"
-          fi
-          exit 0
+          forgejo-token: ${{ secrets.FORGEJO_GIT_TOKEN }}
+          forgejo-repo: viktor/x402-gateway
       # On the homelab fallback runner (runner=homelab) the image builds on the
       # cluster's shared buildkitd, whose layer cache stays on its own disk
       # (infra stacks/woodpecker/buildkitd.tf), so no cache crosses the
@@ -84,6 +75,7 @@ jobs:
           # registry retention can never orphan index children (ADR-0002).
           provenance: false
           tags: |
+            ghcr.io/viktorbarzin/x402-gateway:${{ steps.release.outputs.version }}
             ghcr.io/viktorbarzin/x402-gateway:${{ steps.meta.outputs.sha }}
             ghcr.io/viktorbarzin/x402-gateway:latest
           cache-from: ${{ inputs.runner != 'homelab' && 'type=gha' || '' }}
